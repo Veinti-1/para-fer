@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Para Fer 🌸</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      background: linear-gradient(160deg, #ffe4f2 0%, #ead6f5 50%, #d6eaff 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas { display: block; border-radius: 20px; box-shadow: 0 8px 40px rgba(180,80,160,0.2); }
+    #toast {
+      position: fixed;
+      top: 16%;
+      left: 50%;
+      transform: translateX(-50%) scale(0.85);
+      background: rgba(255,255,255,0.97);
+      border: 2px solid #f0c0d8;
+      border-radius: 22px;
+      padding: 13px 24px;
+      font-size: 18px;
+      font-family: Georgia, 'Times New Roman', serif;
+      color: #c06090;
+      text-align: center;
+      box-shadow: 0 4px 24px rgba(200,80,160,0.22);
+      opacity: 0;
+      transition: opacity 0.35s ease, transform 0.35s ease;
+      pointer-events: none;
+      z-index: 200;
+      white-space: nowrap;
+    }
+    #toast.show { opacity: 1; transform: translateX(-50%) scale(1); }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="toast"></div>
+<script>
+// ── Canvas ─────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const toastEl = document.getElementById('toast');
+
+const W = canvas.width  = Math.min(window.innerWidth,  430);
+const H = canvas.height = Math.min(window.innerHeight, 760);
+
+// ── Physics constants ──────────────────────────────────────────────
+const GROUND   = H * 0.76;
+const GRAVITY  = 0.60;
+const JUMP_V   = -15.0;
+const BASE_SPD = 4.8;
+
+// ── Encouragement messages ─────────────────────────────────────────
+const MSGS = [
+  "Tu puedes jochis 🌟",
+  "Te amo Preciosa 🥰",
+  "Usted es perrito muy pilas 🐾",
+  "Ánimos mi amor, tu puedes 💕"
+];
+
+const FLOWERS  = ['🌸','🌼','🌷','🌺'];
+const SPARKLES = ['✨','⭐','💫','🌟'];
+const HEARTS   = ['💔','🌸','⭐','✨'];
+
+// ── Persist high score ─────────────────────────────────────────────
+let hi = parseInt(localStorage.getItem('fer_hi') || '0');
+
+// ── Toast ──────────────────────────────────────────────────────────
+let toastTimer;
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2800);
+}
+
+// ── Rounded rect ───────────────────────────────────────────────────
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.lineTo(x+w-r, y);
+  ctx.arcTo(x+w, y, x+w, y+r, r);
+  ctx.lineTo(x+w, y+h-r);
+  ctx.arcTo(x+w, y+h, x+w-r, y+h, r);
+  ctx.lineTo(x+r, y+h);
+  ctx.arcTo(x, y+h, x, y+h-r, r);
+  ctx.lineTo(x, y+r);
+  ctx.arcTo(x, y, x+r, y, r);
+  ctx.closePath();
+}
+
+// ── State ──────────────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'dead'
+let score, speed, frame;
+let player, obstacles, clouds, petals, particles;
+let msgIdx, nextMsg, nextObs;
+let deadAlpha;
+
+// ── Init clouds (shared between screens) ──────────────────────────
+let cloudFrame = 0;
+function initClouds() {
+  clouds = Array.from({ length: 4 }, (_, i) => ({
+    x:  W * (0.1 + i * 0.25),
+    y:  H * (0.06 + Math.random() * 0.16),
+    sc: 0.7 + Math.random() * 0.5,
+    sp: 0.28 + Math.random() * 0.24
+  }));
+}
+
+// ── Init game ──────────────────────────────────────────────────────
+function initGame() {
+  score     = 0;
+  speed     = BASE_SPD;
+  frame     = 0;
+  msgIdx    = 0;
+  nextMsg   = 230;
+  nextObs   = 90;
+  deadAlpha = 0;
+
+  player = {
+    x: W * 0.17,
+    y: GROUND,
+    vy: 0,
+    jumps: 0,
+    SZ: 46
+  };
+
+  obstacles = [];
+  particles = [];
+
+  petals = Array.from({ length: 12 }, () => ({
+    x: Math.random() * W,
+    y: GROUND + 4 + Math.random() * 16,
+    e: FLOWERS[Math.floor(Math.random() * 4)]
+  }));
+}
+
+// ── Input ──────────────────────────────────────────────────────────
+function onTap() {
+  if (state === 'start') {
+    state = 'playing';
+    initGame();
+    return;
+  }
+  if (state === 'dead') {
+    state = 'playing';
+    toastEl.classList.remove('show');
+    initGame();
+    return;
+  }
+  // playing — jump (up to 2 jumps)
+  if (player.jumps < 2) {
+    player.vy = JUMP_V;
+    player.jumps++;
+    // Sparkle particles on jump
+    for (let i = 0; i < 5; i++) {
+      particles.push({
+        x: player.x + player.SZ * 0.5,
+        y: player.y + player.SZ,
+        vx: (Math.random() - 0.5) * 3.2,
+        vy: -(1 + Math.random() * 3),
+        life: 1,
+        e: SPARKLES[Math.floor(Math.random() * 4)]
+      });
+    }
+  }
+}
+
+canvas.addEventListener('touchstart', e => { e.preventDefault(); onTap(); }, { passive: false });
+canvas.addEventListener('mousedown', onTap);
+document.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); onTap(); } });
+
+// ── Update helpers ─────────────────────────────────────────────────
+function updateClouds() {
+  for (let c of clouds) {
+    c.x -= c.sp;
+    if (c.x < -90) { c.x = W + 60; c.y = H * (0.06 + Math.random() * 0.16); }
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.18; p.life -= 0.038;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+// ── Main update ────────────────────────────────────────────────────
+function update() {
+  frame++;
+
+  // Score & speed
+  score += speed * 0.042;
+  speed  = BASE_SPD + score * 0.013;
+
+  // Player physics
+  player.vy += GRAVITY;
+  player.y  += player.vy;
+  if (player.y >= GROUND) {
+    player.y     = GROUND;
+    player.vy    = 0;
+    player.jumps = 0;
+  }
+
+  updateClouds();
+
+  // Petals scroll with ground
+  for (let p of petals) {
+    p.x -= speed * 0.28;
+    if (p.x < -20) { p.x = W + Math.random() * 80; p.e = FLOWERS[Math.floor(Math.random()*4)]; }
+  }
+
+  updateParticles();
+
+  // Spawn obstacle
+  nextObs--;
+  if (nextObs <= 0) {
+    const tall = Math.random() < 0.3;
+    const sz   = tall ? 58 + Math.random() * 18 : 38 + Math.random() * 20;
+    obstacles.push({
+      x: W + 30,
+      y: GROUND + player.SZ - sz,
+      w: 38,
+      h: sz,
+      emoji: tall ? '🌵' : (Math.random() < 0.5 ? '🌵' : '🪨')
+    });
+    // Gap shrinks as speed increases, but always playable
+    nextObs = Math.max(40, 110 - speed * 5) + Math.random() * 55;
+  }
+
+  // Move & remove obstacles
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    obstacles[i].x -= speed;
+    if (obstacles[i].x < -70) obstacles.splice(i, 1);
+  }
+
+  // Collision — forgiving hitbox
+  const px = player.x + 10, py = player.y + 8;
+  const pw = player.SZ - 20, ph = player.SZ - 10;
+  for (let o of obstacles) {
+    const ox = o.x + 8, oy = o.y + 8;
+    const ow = o.w - 16, oh = o.h - 8;
+    if (px < ox + ow && px + pw > ox && py < oy + oh && py + ph > oy) {
+      // Hit!
+      if (Math.floor(score) > hi) {
+        hi = Math.floor(score);
+        localStorage.setItem('fer_hi', hi);
+      }
+      // Death particles
+      for (let i = 0; i < 14; i++) {
+        particles.push({
+          x: player.x + player.SZ * 0.5,
+          y: player.y + player.SZ * 0.4,
+          vx: (Math.random() - 0.5) * 8,
+          vy: -(2 + Math.random() * 5),
+          life: 1,
+          e: HEARTS[Math.floor(Math.random() * 4)]
+        });
+      }
+      state = 'dead';
+      return;
+    }
+  }
+
+  // Encouragement pop-up
+  if (score >= nextMsg) {
+    showToast(MSGS[msgIdx % MSGS.length]);
+    msgIdx++;
+    nextMsg += 270 + Math.random() * 100;
+  }
+}
+
+// ── Draw helpers ───────────────────────────────────────────────────
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, '#fff0f8');
+  g.addColorStop(1, '#ead6f5');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, GROUND);
+}
+
+function drawCloudsLayer() {
+  ctx.textAlign = 'center';
+  for (let c of clouds) {
+    ctx.globalAlpha = 0.6;
+    ctx.font = `${Math.round(36 * c.sc)}px serif`;
+    ctx.fillText('☁️', c.x, c.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawGround() {
+  ctx.fillStyle = '#f2d4e4';
+  ctx.fillRect(0, GROUND + 4, W, H - GROUND);
+  ctx.fillStyle = '#e8bfd0';
+  ctx.fillRect(0, GROUND, W, 5);
+  // Scrolling petals
+  ctx.textAlign = 'center';
+  for (let p of petals) {
+    ctx.font = '13px serif';
+    ctx.fillText(p.e, p.x, p.y);
+  }
+}
+
+function drawPlayer() {
+  const bob = player.jumps === 0 ? Math.sin(frame * 0.26) * 1.8 : 0;
+  // Running animation: alternate between 🐶 and 🐕 frames on ground
+  const em = player.jumps > 0
+    ? '🐶'
+    : (Math.floor(frame / 8) % 2 === 0 ? '🐶' : '🐶');
+  ctx.font = `${player.SZ}px serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText(em, player.x + player.SZ / 2, player.y + player.SZ + bob);
+}
+
+function drawObstacles() {
+  ctx.textAlign = 'center';
+  for (let o of obstacles) {
+    ctx.font = `${o.h}px serif`;
+    ctx.fillText(o.emoji, o.x + o.w / 2, o.y + o.h);
+  }
+}
+
+function drawParticles() {
+  ctx.textAlign = 'center';
+  for (let p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.font = '16px serif';
+    ctx.fillText(p.e, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawHUD() {
+  ctx.font = 'bold 18px Georgia, serif';
+  ctx.fillStyle = '#c06090';
+  ctx.textAlign = 'left';
+  ctx.fillText(`⭐ ${Math.floor(score)}`, 14, 36);
+  ctx.font = '14px Georgia, serif';
+  ctx.fillStyle = '#b08098';
+  ctx.textAlign = 'right';
+  ctx.fillText(`🏆 ${hi}`, W - 14, 36);
+}
+
+function drawScene() {
+  ctx.clearRect(0, 0, W, H);
+  drawSky();
+  drawCloudsLayer();
+  drawGround();
+  drawObstacles();
+  drawPlayer();
+  drawParticles();
+  drawHUD();
+}
+
+// ── Start screen ───────────────────────────────────────────────────
+function drawStartScreen() {
+  ctx.clearRect(0, 0, W, H);
+  drawSky();
+  drawCloudsLayer();
+  drawGround();
+
+  ctx.textAlign = 'center';
+
+  // Title card
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  rr(W/2 - 142, H*0.15, 284, 66, 22);
+  ctx.fill();
+  ctx.font = 'bold 29px Georgia, serif';
+  ctx.fillStyle = '#c06090';
+  ctx.fillText('Para Fer 🌸', W/2, H*0.15 + 44);
+
+  // Animated dog
+  const em = Math.floor(cloudFrame / 30) % 2 === 0 ? '🐶' : '🐶';//🐕
+  ctx.font = '92px serif';
+  ctx.fillText(em, W/2, H*0.52);
+
+  // Prompt
+  ctx.font = '17px Georgia, serif';
+  ctx.fillStyle = '#d080a8';
+  ctx.fillText('¡Toca para empezar!', W/2, H*0.645);
+
+  ctx.font = '13px Georgia, serif';
+  ctx.fillStyle = '#b08098';
+  ctx.fillText('Doble toque → doble salto', W/2, H*0.715);
+
+  ctx.font = '24px serif';
+  ctx.fillText('💕', W/2, H*0.79);
+}
+
+// ── Dead overlay ───────────────────────────────────────────────────
+function drawDeadOverlay() {
+  deadAlpha = Math.min(1, deadAlpha + 0.038);
+
+  // Pink tint
+  ctx.fillStyle = `rgba(255,215,230,${deadAlpha * 0.65})`;
+  ctx.fillRect(0, 0, W, H);
+
+  if (deadAlpha < 0.45) return; // wait before card appears
+
+  const ca = Math.min(1, (deadAlpha - 0.45) / 0.55); // card alpha
+  ctx.globalAlpha = ca;
+
+  // Card
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  rr(W/2 - 154, H*0.20, 308, 350, 26);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+
+  const newRecord = score > 5 && Math.floor(score) >= hi;
+
+  ctx.font = '58px serif';
+  ctx.fillText(newRecord ? '🏆' : '🥺', W/2, H*0.32);
+
+  ctx.font = 'bold 22px Georgia, serif';
+  ctx.fillStyle = '#c06090';
+  ctx.fillText('¡Buen intento, jochis!', W/2, H*0.425);
+
+  ctx.font = '18px Georgia, serif';
+  ctx.fillStyle = '#b08098';
+  ctx.fillText(`Puntaje: ${Math.floor(score)}`, W/2, H*0.51);
+
+  ctx.font = '14px Georgia, serif';
+  if (newRecord) {
+    ctx.fillStyle = '#e0508c';
+    ctx.fillText('¡Nuevo récord! 🏆', W/2, H*0.575);
+  } else {
+    ctx.fillStyle = '#b08098';
+    ctx.fillText(`Récord: ${hi}`, W/2, H*0.575);
+  }
+
+  ctx.font = '19px Georgia, serif';
+  ctx.fillStyle = '#c06090';
+  ctx.fillText('Te amo Preciosa 🥰', W/2, H*0.652);
+
+  // Restart button
+  ctx.fillStyle = '#f080b0';
+  rr(W/2 - 108, H*0.715, 216, 50, 25);
+  ctx.fill();
+  ctx.font = 'bold 16px Georgia, serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('Jugar de nuevo', W/2, H*0.715 + 31);
+
+  ctx.globalAlpha = 1;
+}
+
+// ── Main loop ──────────────────────────────────────────────────────
+function loop() {
+  if (state === 'start') {
+    cloudFrame++;
+    updateClouds();
+    drawStartScreen();
+  } else if (state === 'playing') {
+    update();
+    drawScene();
+  } else {
+    // dead — animate particles + fade in overlay
+    updateParticles();
+    drawScene();
+    drawDeadOverlay();
+  }
+  requestAnimationFrame(loop);
+}
+
+// ── Boot ───────────────────────────────────────────────────────────
+initClouds();
+initGame(); // pre-init petals
+state = 'start';
+loop();
+</script>
+</body>
+</html>
